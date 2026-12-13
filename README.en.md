@@ -68,7 +68,7 @@ To have the picture appear while another app is open, turn on **Settings → Gen
 | | |
 |---|---|
 | Chromecast with Google TV (4K), Android 14, 32-bit | Mirroring, full resolution, remote navigation, DLNA |
-| Android 14 emulator, x86_64 | Starts, settings pages open, receivers start |
+| Android TV 16 emulator, x86_64 | Starts, settings pages open, receivers start |
 | 64-bit ARM devices | Built, **not tested** |
 | Other TV boxes and TVs | **Not tested** |
 

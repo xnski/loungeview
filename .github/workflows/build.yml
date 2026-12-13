@@ -55,7 +55,8 @@ jobs:
           $BT/apksigner sign --ks t.jks --ks-pass pass:testing --out test.apk aligned.apk
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 36
+          target: android-tv
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -skin 1920x1080
           script: bash tools/smoke_test.sh test.apk
