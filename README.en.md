@@ -43,7 +43,7 @@ To have the picture appear while another app is open, turn on **Settings → Gen
 
 ![Sharpness comparison, simulated](docs/sharp-en.jpg)
 
-*Simulated. Wi-Fi and the phone's own compression also affect the result.*
+*Simulated and enlarged. Wi-Fi and the phone's own compression also affect the result. Image: [Katsushika Hokusai, Under the Wave off Kanagawa](https://www.metmuseum.org/art/collection/search/45434), The Metropolitan Museum of Art, public domain.*
 
 **It works on the first try.** On some boxes the picture freezes right after connecting, until you reconnect. LoungeView fixes the cause we found on our test device.
 
