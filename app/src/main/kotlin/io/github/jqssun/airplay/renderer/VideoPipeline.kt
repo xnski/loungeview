@@ -1,10 +1,12 @@
 package io.github.jqssun.airplay.renderer
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.util.Log
 import android.view.Surface
@@ -29,9 +31,16 @@ class VideoPipeline {
     private var program = 0
     private var aPos = 0
     private var aTex = 0
-    private var uTexMatrix = 0
     private val texMatrix = FloatArray(16)
     private var hasFrame = false
+    // snapshot of the last frame shown outside the pipeline, repainted until a newer frame arrives
+    private var pendingStill: Bitmap? = null
+    private var hasStill = false
+    private var stillTex = 0
+    private var stillProgram = 0
+
+    // true once the attached display shows a picture
+    @Volatile var displayPainted = false; private set
 
     private var surfaceTexture: SurfaceTexture? = null
     var inputSurface: Surface? = null; private set
@@ -39,6 +48,7 @@ class VideoPipeline {
     @Volatile private var frameAvailable = false
     private var pendingDisplay: Surface? = null
     private var displayDirty = false
+    private var displayBusy = false
     @Volatile private var videoW = 0
     @Volatile private var videoH = 0
 
@@ -52,7 +62,24 @@ class VideoPipeline {
     fun setDisplaySurface(surface: Surface?) = synchronized(lock) {
         pendingDisplay = surface
         displayDirty = true
+        displayPainted = false
         lock.notifyAll()
+    }
+
+    fun setStill(bitmap: Bitmap) = synchronized(lock) { pendingStill = bitmap }
+
+    // returns once the gl thread has let go of the display, so another producer can connect to it
+    fun detachDisplay() = synchronized(lock) {
+        if (!running) return@synchronized
+        pendingDisplay = null
+        displayDirty = true
+        lock.notifyAll()
+        val deadline = System.nanoTime() + DETACH_TIMEOUT_NS
+        while (running && (displayDirty || displayBusy)) {
+            val leftMs = (deadline - System.nanoTime()) / 1_000_000
+            if (leftMs <= 0) { Log.w(TAG, "display detach timed out"); break }
+            lock.wait(leftMs)
+        }
     }
 
     fun setVideoSize(w: Int, h: Int) {
@@ -95,6 +122,7 @@ class VideoPipeline {
                     newDisplay = pendingDisplay
                     displayChanged = true
                     displayDirty = false
+                    displayBusy = true
                 }
                 if (running && frameAvailable) {
                     frameAvailable = false
@@ -102,7 +130,10 @@ class VideoPipeline {
                 }
             }
             if (!running) break
-            if (displayChanged) _bindDisplay(newDisplay)
+            if (displayChanged) {
+                _bindDisplay(newDisplay)
+                synchronized(lock) { displayBusy = false; lock.notifyAll() }
+            }
             if (doFrame) _consumeAndDraw()
         }
         _releaseGl()
@@ -125,7 +156,13 @@ class VideoPipeline {
         winW = egl.query(window, EGL14.EGL_WIDTH)
         winH = egl.query(window, EGL14.EGL_HEIGHT)
         // an idle source sends no new frames, so repaint last one or new surface stays black
-        if (hasFrame) _render()
+        synchronized(lock) { pendingStill.also { pendingStill = null } }?.let {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stillTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, it, 0)
+            it.recycle()
+            hasStill = true
+        }
+        if (hasStill) _renderStill() else if (hasFrame) _render()
     }
 
     private fun _consumeAndDraw() {
@@ -135,23 +172,34 @@ class VideoPipeline {
             // no display: keep consuming so decoder doesn't stall
             egl.makeCurrent()
             st.updateTexImage()
-            hasFrame = true
+            st.getTransformMatrix(texMatrix)
+            _gotFrame()
             return
         }
         egl.makeCurrent(window)
         st.updateTexImage()
         st.getTransformMatrix(texMatrix)
-        hasFrame = true
+        _gotFrame()
         _render()
     }
 
-    private fun _render() {
+    private fun _gotFrame() {
+        hasFrame = true
+        hasStill = false
+        synchronized(lock) { pendingStill = null }
+    }
+
+    private fun _render() = _draw(program, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, texMatrix)
+
+    private fun _renderStill() = _draw(stillProgram, GLES20.GL_TEXTURE_2D, stillTex, FLIP)
+
+    private fun _draw(program: Int, target: Int, tex: Int, matrix: FloatArray) {
         GLES20.glViewport(0, 0, winW, winH)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glBindTexture(target, tex)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTexMatrix"), 1, false, matrix, 0)
         GLES20.glEnableVertexAttribArray(aPos)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, POS)
         GLES20.glEnableVertexAttribArray(aTex)
@@ -159,17 +207,23 @@ class VideoPipeline {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aTex)
-        egl?.swap(window)
+        if (egl?.swap(window) == true) synchronized(lock) { if (!displayDirty) displayPainted = true }
     }
 
     private fun _initGl() {
-        program = _buildProgram()
+        program = _buildProgram(FRAG)
+        stillProgram = _buildProgram(FRAG_2D)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTex = GLES20.glGetAttribLocation(program, "aTex")
-        uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
-        val tex = IntArray(1)
-        GLES20.glGenTextures(1, tex, 0)
+        val tex = IntArray(2)
+        GLES20.glGenTextures(2, tex, 0)
         oesTex = tex[0]
+        stillTex = tex[1]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stillTex)
+        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER))
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_LINEAR)
+        for (p in intArrayOf(GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_TEXTURE_WRAP_T))
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -183,12 +237,15 @@ class VideoPipeline {
         }
     }
 
-    private fun _buildProgram(): Int {
+    private fun _buildProgram(frag: String): Int {
         val vs = _shader(GLES20.GL_VERTEX_SHADER, VERT)
-        val fs = _shader(GLES20.GL_FRAGMENT_SHADER, FRAG)
+        val fs = _shader(GLES20.GL_FRAGMENT_SHADER, frag)
         return GLES20.glCreateProgram().also {
             GLES20.glAttachShader(it, vs)
             GLES20.glAttachShader(it, fs)
+            // both programs share the attribute handles
+            GLES20.glBindAttribLocation(it, 0, "aPos")
+            GLES20.glBindAttribLocation(it, 1, "aTex")
             GLES20.glLinkProgram(it)
             GLES20.glDeleteShader(vs)
             GLES20.glDeleteShader(fs)
@@ -220,6 +277,7 @@ class VideoPipeline {
 
     companion object {
         private const val TAG = "VideoPipeline"
+        private const val DETACH_TIMEOUT_NS = 500_000_000L
 
         private val POS = _fb(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
         private val TEX = _fb(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
@@ -236,6 +294,17 @@ class VideoPipeline {
             "void main() {\n" +
             "  gl_Position = vec4(aPos, 0.0, 1.0);\n" +
             "  vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;\n" +
+            "}\n"
+
+        // bitmaps are stored top row first
+        private val FLIP = floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 1f)
+
+        private const val FRAG_2D =
+            "precision mediump float;\n" +
+            "varying vec2 vTex;\n" +
+            "uniform sampler2D sTex;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = texture2D(sTex, vTex);\n" +
             "}\n"
 
         private const val FRAG =

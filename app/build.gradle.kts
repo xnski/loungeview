@@ -30,11 +30,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.jqssun.airplay"
+        // the kotlin package stays upstream's: the jni symbols are bound to it
+        applicationId = "io.github.xnski.loungeview"
         minSdk = 23
         targetSdk = 37
-        versionCode = 36
-        versionName = "0.0.36"
+        versionCode = 100
+        versionName = "1.0.0-beta1"
 
         externalNativeBuild {
             cmake {

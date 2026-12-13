@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AirPlay Server</string>
+    <string name="app_name">LoungeView</string>
 
     <!-- Notification -->
     <string name="notification_channel">AirPlay Service</string>
-    <string name="notification_title">AirPlay Server Running</string>
+    <string name="notification_title">Ready to receive</string>
     <string name="notification_text">Accepting AirPlay connections</string>
     <string name="notification_pin_title">AirPlay PIN Required</string>
     <string name="notification_pin_text">PIN: %1$s</string>
@@ -81,14 +81,14 @@
     <string name="section_connection">Connection</string>
     <string name="section_display">Display</string>
     <string name="section_decode">Decode</string>
-    <string name="section_developer">Developer</string>
+    <string name="section_developer">Advanced</string>
 
     <!-- Settings: Server -->
-    <string name="setting_server_name">Server name</string>
+    <string name="setting_server_name">Display name</string>
     <string name="setting_server_port">Server port</string>
-    <string name="setting_auto_start">Start server automatically</string>
+    <string name="setting_auto_start">Start receiving when opened</string>
     <string name="setting_auto_start_desc">Start the AirPlay server when the app launches</string>
-    <string name="setting_boot_auto_start">Start server at boot</string>
+    <string name="setting_boot_auto_start">Start at boot</string>
     <string name="setting_boot_auto_start_desc">Start the AirPlay server when the device starts</string>
     <string name="setting_run_in_background">Run in background</string>
     <string name="setting_run_in_background_desc">Keep the server running after leaving the app</string>
@@ -116,7 +116,7 @@
     <string name="setting_alac_desc">Offer ALAC in the mDNS record; used for music streaming</string>
     <string name="setting_aac">Advertise AAC codec</string>
     <string name="setting_aac_desc">Offer AAC-ELD/AAC-LC in the mDNS record; used for screen mirroring audio</string>
-    <string name="setting_launch_on_connect">Open this application on connect</string>
+    <string name="setting_launch_on_connect">Open when a device connects</string>
     <string name="setting_launch_on_connect_desc">Show the screen when a sender connects</string>
     <string name="setting_launch_on_connect_no_permission">Tap to grant Display over other apps permission</string>
     <string name="setting_discovery">Discoverable over</string>
@@ -132,7 +132,7 @@
     <string name="setting_max_fps">Maximum FPS</string>
     <string name="setting_max_fps_desc">Maximum frame rate advertised to senders</string>
     <string name="setting_max_fps_placeholder">FPS</string>
-    <string name="setting_overscanned">Overscanned</string>
+    <string name="setting_overscanned">Overscan border</string>
     <string name="setting_overscanned_desc">Add pixel boundary for full-screen overscan displays</string>
     <string name="chip_custom">Custom</string>
     <string name="chip_device_portrait">Portrait</string>
@@ -141,7 +141,7 @@
     <!-- Settings: Decode -->
     <string name="setting_h265">H.265 (HEVC)</string>
     <string name="setting_h265_desc">Auto only uses H.265 decoders known to work</string>
-    <string name="setting_enforce_sdr">MediaFormat.KEY_COLOR_TRANSFER</string>
+    <string name="setting_enforce_sdr">Treat video as SDR</string>
     <string name="setting_enforce_sdr_desc">Tag video as limited SDR; disable to allow HDR sources to pass through</string>
     <string name="setting_sw_alac">Force software ALAC decoder</string>
     <string name="setting_sw_alac_desc">Always use software ALAC decoder instead of system decoder, may affect latency</string>
@@ -151,26 +151,24 @@
     <string name="setting_sync_client_volume_desc">Use sender volume for receiver volume automatically</string>
 
     <!-- Settings: Developer -->
-    <string name="setting_developer_options">Developer options</string>
-    <string name="setting_developer_options_desc">Show options for advanced users</string>
-    <string name="setting_key_allow_frame_drop">MediaFormat.KEY_ALLOW_FRAME_DROP</string>
+    <string name="setting_key_allow_frame_drop">Let the decoder skip frames</string>
     <string name="setting_key_allow_frame_drop_desc">Allow video decoders to drop frames internally to keep up on Android 10+</string>
-    <string name="setting_realtime_decoder_priority">MediaFormat.KEY_PRIORITY</string>
+    <string name="setting_realtime_decoder_priority">Prioritise audio decoding</string>
     <string name="setting_realtime_decoder_priority_desc">Request real-time scheduling for audio decoder</string>
-    <string name="setting_operating_rate">MediaFormat.KEY_OPERATING_RATE</string>
+    <string name="setting_operating_rate">Decoder at full speed</string>
     <string name="setting_operating_rate_desc">Request maximum operating rate from decoder</string>
     <string name="chip_auto">Auto</string>
     <string name="chip_on">On</string>
     <string name="chip_off">Off</string>
-    <string name="setting_low_latency">Low latency</string>
+    <string name="setting_low_latency">Low latency audio</string>
     <string name="setting_low_latency_desc">Use low-latency audio decoding for output; this uses more power and CPU</string>
     <string name="setting_scheduled_output_buffer_release">Aligned frame pacing</string>
     <string name="setting_scheduled_output_buffer_release_desc">Schedule each decoded frame to the VSYNC matching its presentation timestamp</string>
-    <string name="setting_audio_delay">Override audio delay</string>
-    <string name="setting_audio_delay_desc">Set a custom audio latency reported to sender</string>
+    <string name="setting_audio_delay">Audio delay</string>
+    <string name="setting_audio_delay_desc">Adjust only if sound and picture drift apart</string>
     <string name="audio_delay_value">%dms</string>
     <string name="setting_audio_auto_buffer">Automatic software audio buffer size</string>
-    <string name="setting_audio_auto_buffer_desc">Adaptively tune the software audio buffer according to network conditions and device performance; slider adjusts how much jitter the buffer can absorb</string>
+    <string name="setting_audio_auto_buffer_desc">Tune the audio buffer to network conditions and device performance</string>
     <string name="audio_adaptive_value">%1$d%% (%2$s)</string>
     <string-array name="audio_adaptive_step_names">
         <item>Lowest Latency</item>
@@ -201,4 +199,23 @@
     <string name="debug_audio_glitch">Glitch: trim=%1$d drop=%2$d sil=%3$d ur=%4$d xrun=%5$d</string>
     <string name="debug_audio_decode">Decode: %1$s</string>
     <string name="debug_clients">Senders: %1$d</string>
+    <string name="page_general">General</string>
+    <string name="page_picture">Picture</string>
+    <string name="page_sound">Sound</string>
+    <string name="page_advanced">Advanced</string>
+    <string name="home_waiting">Ready to receive</string>
+    <string name="home_how">Control Center → Screen Mirroring</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="setting_server_name_desc">The name shown on your phone</string>
+    <string name="setting_quality">Picture quality</string>
+    <string name="setting_quality_desc">Auto shows the sender\'s full resolution on TVs whose interface runs below the panel resolution. Standard draws through the interface.</string>
+    <string name="quality_standard">Standard</string>
+    <string name="setting_receiving">Receiving</string>
+    <string name="setting_receiving_desc">When off, other devices cannot find this TV</string>
+    <string name="setting_audio_balance">Buffer preference</string>
+    <string name="setting_audio_balance_desc">Lower latency, or fewer dropouts</string>
+    <string name="logs_desc">Connection history for troubleshooting</string>
+    <string name="setting_dlna">DLNA</string>
+    <string name="setting_dlna_desc">For apps that only cast over DLNA. Not covered by the PIN: anyone on your network can play videos here</string>
+    <string name="quality_full">Full resolution</string>
 </resources>

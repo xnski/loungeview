@@ -8,11 +8,14 @@ import android.view.Surface
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 // rate is 0 while buffering; speed is the configured rate regardless of pause state
 // native reads the effective rate, overlay reads playWhenReady + speed + skipSilence
@@ -39,6 +42,7 @@ class AirPlayVideoPlayer(private val context: Context) {
     var onVideoSize: ((width: Int, height: Int, aspect: Float) -> Unit)? = null
     var onTitle: ((String?) -> Unit)? = null
     var onEnded: (() -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
 
     private val _reportTick = object : Runnable {
         override fun run() {
@@ -50,6 +54,7 @@ class AirPlayVideoPlayer(private val context: Context) {
     private val _listener = object : Player.Listener {
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             Log.w(TAG, "playback error", error)
+            onError?.invoke("${error.errorCodeName}: ${error.cause?.message ?: error.message}")
             onEnded?.invoke()
         }
         override fun onPlaybackStateChanged(state: Int) {
@@ -69,16 +74,27 @@ class AirPlayVideoPlayer(private val context: Context) {
         }
     }
 
-    fun play(location: String, startPositionSeconds: Float) = mainHandler.post {
+    // web: a url handed over by another app, fetched from the internet instead of the local airplay proxy
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun play(location: String, startPositionSeconds: Float, web: Boolean = false, hls: Boolean = false, title: String = "") = mainHandler.post {
         // recycling must not report the stopped sentinel: senders poll right after /play
         _stopInternal(reportStopped = false)
-        val p = ExoPlayer.Builder(context).build().also {
+        val builder = ExoPlayer.Builder(context)
+        if (web) {
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(
+                DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setUserAgent(WEB_USER_AGENT)
+            ))
+        }
+        val p = builder.build().also {
             it.addListener(_listener)
             pendingSurface?.let { s -> it.setVideoSurface(s) }
             it.volume = clientGain
         }
         player = p
-        p.setMediaItem(MediaItem.fromUri(location), (startPositionSeconds * 1000).toLong())
+        val item = MediaItem.Builder().setUri(location)
+        if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (title.isNotEmpty()) item.setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+        p.setMediaItem(item.build(), (startPositionSeconds * 1000).toLong())
         p.playWhenReady = true
         p.prepare()
         onPlaybackInfo?.invoke(PlaybackSnapshot(startPositionSeconds, 0f, 0f, false, true))
@@ -189,5 +205,6 @@ class AirPlayVideoPlayer(private val context: Context) {
     companion object {
         private const val TAG = "AirPlayVideoPlayer"
         private const val REPORT_INTERVAL_MS = 250L
+        private const val WEB_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
     }
 }

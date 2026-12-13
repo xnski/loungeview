@@ -1,93 +1,90 @@
-# AirPlay Receiver for Android
+# LoungeView
 
-[![Stars](https://img.shields.io/github/stars/jqssun/android-airplay-server)](https://github.com/jqssun/android-airplay-server)
-[![GitHub](https://img.shields.io/github/downloads/jqssun/android-airplay-server/total?label=GitHub&logo=GitHub)](https://github.com/jqssun/android-airplay-server/releases)
-[![license](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://github.com/jqssun/android-airplay-server/blob/main/LICENSE)
-[![build](https://img.shields.io/github/actions/workflow/status/jqssun/android-airplay-server/apk.yml?label=build)](https://github.com/jqssun/android-airplay-server/actions/workflows/apk.yml)
-[![release](https://img.shields.io/github/v/release/jqssun/android-airplay-server)](https://github.com/jqssun/android-airplay-server/releases)
+**English** · [繁體中文](README.zh-Hant.md)
 
-A fully featured free and open-source implementation of AirPlay for Android that turns your device into an AirPlay-compatible display and speaker, based on [UxPlay](https://github.com/FDH2/UxPlay). It is the first open-source AirPlay 2 receiver for Android and Android TV, and works with iOS/iPadOS, macOS devices as well as other sender implementations.
+Turn an Android TV or Google TV box into a wireless screen for iPhone, iPad and Mac. Free, open source, no ads, no account.
 
-[<img height="48" alt="Get it on Google Play" src="https://jqssun.github.io/images/badges/google-play-store.svg">](https://play.google.com/store/apps/details?id=io.github.jqssun.airplay)
-[<img height="48" alt="Get it on F-Droid" src="https://jqssun.github.io/images/badges/fdroid.svg">](https://f-droid.org/packages/io.github.jqssun.airplay)
-[<img height="48" alt="Get it on GitHub" src="https://jqssun.github.io/images/badges/github.svg">](https://github.com/jqssun/android-airplay-server/releases/latest)
+![Home screen](docs/home.jpg)
 
-<video loop src='https://github.com/user-attachments/assets/79ed7c0c-0102-43cc-8816-4f00ce6a4199' alt="demo" width="200" style="display: block; margin: auto;"></video>
+LoungeView is a fork of [android-airplay-server](https://github.com/jqssun/android-airplay-server) by jqssun, which does the hard part: the AirPlay protocol, audio and video playback. This fork is reworked for the living room.
 
-## Compatibility
+> [!NOTE]
+> Beta. Developed and tested on one device, a Chromecast with Google TV (4K). See [what has been tested](#tested) before you rely on it.
 
-- Android 7.0+, including Android TV
-- AirPlay devices on the same subnet, including iOS/iPadOS, macOS devices, or other sender implementations
+## What is different from upstream
 
-## Features
+- **Mirroring in the sender's full resolution.** Most 4K TV boxes draw their interface in 1080p, and a mirrored picture drawn through it is scaled down to 1080p as well. LoungeView sends the decoder's output straight to the video layer, so small text stays sharp.
+- **No more frozen picture right after connecting.** A decoder that is still starting up can refuse input for a moment. Dropping a frame then breaks every frame after it, until you reconnect. LoungeView waits instead.
+- **DLNA receiver.** For video apps that have a cast button but no AirPlay. Off by default.
+- **An interface made for a TV and a remote**, in English and Traditional Chinese.
 
-- Screen mirroring with H.264 and H.265 (HEVC) video decoding
-- Audio streaming with AAC-ELD, AAC-LC and ALAC audio decoding
-- Video playback with support for HLS, downloads, and remote controls
-- Music playback with track information, cover art, and remote controls
-- Support for Android TV with directional pad navigation and seeking controls
-- Support for Picture-in-Picture, automatic resolution and mode switching
-- Optional PIN authentication
-- Video resolution, overscan, and frame rate control
-- Audio latency control and support for software decoder fallback
-- Debug overlay with real-time statistics (FPS, bitrate, codec, resolution, frame count, audio volume, etc.)
-- Android native media session integration with notification controls
-- Wired secondary display for macOS/iPadOS devices over USB tethering
+![Settings](docs/settings.jpg)
 
-> [!WARNING]
-> DRM content (e.g. from the Apple TV application) is not supported.
+Phones and tablets are not supported. Use upstream there.
 
-## Configure from ADB
+## Install
 
-On devices without a display, settings can also be changed over ADB. The receiver is protected by `android.permission.DUMP` so regular installed apps cannot change them. Values are passed as text using `--es`. Using `adb shell`:
+1. Download the APK from [Releases](../../releases).
+2. Get it onto the TV, for example with the *Downloader* app, a USB stick, or `adb install loungeview.apk`.
+3. Open LoungeView. On your iPhone or iPad: **Control Center → Screen Mirroring**, then pick your TV.
 
-```bash
-export KEY="server_name" VALUE="Speaker"
-am broadcast -n io.github.jqssun.airplay/.SettingsReceiver -a io.github.jqssun.airplay.SET_SETTING --es key "$KEY" --es value "$VALUE"
-```
+The phone and the TV must be on the same network. A VPN on the phone can hide the TV.
 
-To list all settings with their current values as JSON:
+To have the picture appear by itself while another app is open, turn on **Settings → General → Open when a device connects** and allow "Display over other apps".
 
-```bash
-am start -n io.github.jqssun.airplay/.MainActivity
-am broadcast -n io.github.jqssun.airplay/.SettingsReceiver -a io.github.jqssun.airplay.LIST_SETTINGS
-```
+## DLNA
 
-## Implementation
+Turn it on under **Settings → Advanced → DLNA**. The TV then shows up in the cast list of apps that support DLNA.
 
-This application uses the C-based [UxPlay](https://github.com/FDH2/UxPlay) library to implement the AirPlay/RAOP protocol, with a JNI bridge to the Android application layer. Audio can be decoded via MediaCodec or a software ALAC decoder, while mirroring video is decoded via MediaCodec and rendered to a SurfaceView. HLS sessions are served through a local playlist proxy.
+DLNA has no authentication. While it is on, anyone on your network can play a video on the TV, and the PIN does not apply. LoungeView only answers devices on the local network, only opens `http` and `https` addresses, and only sends status events back to the device that asked for them.
 
-When using USB tethering, the Android device can act as a reliable secondary display over a wired connection. Apple devices natively support USB tethering over CDC-NCM, so on Android devices that default to RNDIS, you may need to switch to CDC-NCM over ADB:
+## Limits
 
-```bash
-adb shell settings put global tether_force_usb_functions 1
-```
+- Protected content (Apple TV, Netflix and similar) cannot be mirrored.
+- With DLNA, the sending app decides the video quality.
+- On HDMI devices the system volume is usually fixed. DLNA volume then changes the video's own volume, not the TV's.
 
-```mermaid
-flowchart LR
-    AppleDevice["Apple Device (Sender)"]
-    UxPlay["UxPlay (C/JNI)<br/>RAOP + mDNS<br/>FairPlay + HLS"]
-    AndroidApp["Android (Receiver)<br/>MediaCodec + AudioTrack<br/>ExoPlayer (HLS)"]
+## Tested
 
-    AppleDevice -- "RAOP / HLS" --> UxPlay
-    UxPlay --> AndroidApp
-```
+| | |
+|---|---|
+| Chromecast with Google TV (4K), Android 14, 32-bit | Mirroring, full resolution, remote navigation, DLNA |
+| Android 14 emulator, x86_64 | Starts, every settings page opens, receivers start |
+| 64-bit ARM devices | Built, **not tested** |
+| Other TV boxes and TVs | **Not tested** |
 
-CMake is used for native C/C++ components under [`app/src/main/cpp`](app/src/main/cpp). Submodules must be initialized before building. 
+Mirroring from a real iPad was used during development. The automated tests replay recorded video instead. H.265 over DLNA decodes, but the picture has not been confirmed by eye.
+
+Reports from other devices are welcome. Please include the model, the Android version, and the log from **Settings → Advanced → Logs**.
+
+## Build
 
 ```bash
-git submodule update --init --recursive
-./gradlew assembleDebug
+git clone --recursive https://github.com/xnski/loungeview.git
+cd loungeview
+./gradlew assembleRelease
 ```
 
-Check out the [CI](https://github.com/jqssun/android-airplay-server/blob/main/.github/workflows/apk.yml) for more details on reproducible builds.
+Needs JDK 21 and the Android SDK with NDK 27.0.12077973. CI publishes unsigned APKs; releases are signed by the maintainer.
 
-## Credits
+```bash
+tools/smoke_test.sh app.apk                # walks the app on a connected device
+python3 tools/dlna_test.py <tv-ip> a.mp4   # acts as a DLNA sender
+```
 
-- [UxPlay](https://github.com/FDH2/UxPlay) for the AirPlay/RAOP server implementation
-- [FFmpeg](https://ffmpeg.org) for the lossless audio decoder
-- [Next Player](https://github.com/anilbeesetti/nextplayer) for the video player
+Settings can also be read and changed over ADB, as in upstream:
 
----
+```bash
+adb shell am broadcast -n io.github.xnski.loungeview/io.github.jqssun.airplay.SettingsReceiver \
+  -a io.github.jqssun.airplay.LIST_SETTINGS
+```
 
-Disclaimer: This project is not affiliated with Apple Inc.
+## License and credits
+
+[GPL-3.0](LICENSE), like upstream. [NOTICE.md](NOTICE.md) lists what was changed.
+
+- [android-airplay-server](https://github.com/jqssun/android-airplay-server) by jqssun, the project this is built on
+- [UxPlay](https://github.com/FDH2/UxPlay), the AirPlay implementation
+- [FFmpeg](https://ffmpeg.org) and [Next Player](https://github.com/anilbeesetti/nextplayer)
+
+Not affiliated with Apple or Google. AirPlay is a trademark of Apple Inc.; Chromecast and Google TV are trademarks of Google LLC.

@@ -24,6 +24,8 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import java.util.UUID
+import android.provider.Settings
 import android.view.Surface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -39,7 +41,9 @@ import io.github.jqssun.airplay.changes
 import io.github.jqssun.airplay.get
 import io.github.jqssun.airplay.hasLocalNetwork
 import io.github.jqssun.airplay.observe
+import io.github.jqssun.airplay.deviceName
 import io.github.jqssun.airplay.realDisplaySize
+import io.github.jqssun.airplay.uiBelowPanelResolution
 import io.github.jqssun.airplay.audio.DacpController
 import io.github.jqssun.airplay.audio.DacpPlayer
 import io.github.jqssun.airplay.audio.DmapParser
@@ -50,6 +54,8 @@ import io.github.jqssun.airplay.bridge.NativeBridge
 import io.github.jqssun.airplay.bridge.RaopCallbackHandler
 import io.github.jqssun.airplay.discovery.MdnsService
 import io.github.jqssun.airplay.discovery.NsdServiceManager
+import io.github.jqssun.airplay.dlna.DlnaHost
+import io.github.jqssun.airplay.dlna.DlnaRenderer
 import io.github.jqssun.airplay.discovery.UsbMdnsAdvertiser
 import io.github.jqssun.airplay.download.VideoDownloader
 import io.github.jqssun.airplay.renderer.AirPlayVideoPlayer
@@ -76,11 +82,16 @@ data class VideoPlaybackInfo(
     val buffering: Boolean = false,
 )
 
-class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
+class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener, DlnaHost {
 
     private var nativeHandle = 0L
     private var nsdManager: NsdServiceManager? = null
     private var usbAdvertiser: UsbMdnsAdvertiser? = null
+    private var dlna: DlnaRenderer? = null
+    // a dlna playback counts as one connected sender until it ends
+    @Volatile private var _dlnaSession = false
+    @Volatile private var _dlnaPending = false
+    @Volatile private var _dlnaGain: Int? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
     private var lastOrientation = Configuration.ORIENTATION_UNDEFINED
@@ -295,7 +306,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                 val prev = intent.getIntExtra(VolumeBroadcast.EXTRA_PREV_VALUE, -1)
                 if (idx < 0 || prev < 0 || idx == prev) return
                 if (_pendingServerVolEchoes > 0) { _pendingServerVolEchoes--; return }
-                if (!_syncClientVol || _connectionCount.value == 0) return
+                if (!_syncClientVol || _connectionCount.value == 0 || _dlnaSession) return
                 val target = idx.toFloat() / _serverVolMax()
                 Log.d(TAG, "receiver volume $prev -> $idx, sync sender to $target")
                 _serverPreZeroIdx = -1
@@ -310,9 +321,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _videoPlaybackSize.value = width to height
         }
         airPlayVideoPlayer.onTitle = { _videoTitle.value = it ?: "" }
+        airPlayVideoPlayer.onError = { log("Video error: $it") }
         airPlayVideoPlayer.onEnded = { _endVideoPlayback("AirPlay Video stopped (player)") }
         airPlayVideoPlayer.onPlaybackInfo = { snapshot ->
-            if (nativeHandle != 0L) {
+            if (nativeHandle != 0L && !_dlnaSession) {
                 NativeBridge.nativeUpdatePlaybackInfo(nativeHandle, snapshot.position, snapshot.duration, snapshot.rate, snapshot.ready)
             }
             if (_videoPlaybackActive.value) {
@@ -367,7 +379,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _failStart()
             return
         }
-        val effectiveName = prefs[Prefs.SERVER_NAME].ifBlank { Prefs.SERVER_NAME.def }
+        val effectiveName = prefs[Prefs.SERVER_NAME].ifBlank { deviceName() }
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "airplay:server").apply { acquire() }
@@ -404,6 +416,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         val alac = prefs[Prefs.ALAC_ENABLED]
         val aac = prefs[Prefs.AAC_ENABLED]
 
+        videoRenderer.setDirectOutput(Prefs.forced(prefs[Prefs.DIRECT_OUTPUT]) ?: uiBelowPanelResolution())
         videoRenderer.enforceSdr = prefs[Prefs.ENFORCE_SDR]
         videoRenderer.keyAllowFrameDrop = prefs[Prefs.KEY_ALLOW_FRAME_DROP]
         videoRenderer.selector.maxOperatingRate = Prefs.forced(prefs[Prefs.OPERATING_RATE])
@@ -457,6 +470,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             }.apply { start() }
         } else {
             nsdManager?.register(services)
+            if (prefs[Prefs.DLNA]) _startDlna(resolvedName)
         }
 
         _serverState.value = ServerState.RUNNING
@@ -466,6 +480,64 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         promoteToForeground()
         log("Server started on port $port")
     }
+
+    private fun _startDlna(name: String) {
+        val id = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "airplay"
+        try {
+            dlna = DlnaRenderer(name, UUID.nameUUIDFromBytes("dlna:$packageName:$id".toByteArray()), this).apply { start() }
+        } catch (e: Exception) {
+            // airplay keeps working without it
+            log("DLNA failed to start: $e")
+        }
+    }
+
+    // DlnaHost (called from dlna threads)
+
+    override val dlnaStatus: DlnaHost.Status
+        get() = _videoPlaybackInfo.value.let {
+            if (_dlnaPending) DlnaHost.Status(true, true, true, 0, 0)
+            else DlnaHost.Status(_dlnaSession, it.playing, it.buffering, it.positionMs, it.durationMs)
+        }
+
+    override var dlnaVolume: Int
+        get() = _dlnaGain ?: (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / _serverVolMax()).roundToInt()
+        set(v) {
+            val idx = (v / 100f * _serverVolMax()).roundToInt()
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
+            // hdmi sticks leave volume to the tv and pin this stream at full: scale the player instead
+            _dlnaGain = if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == idx) null else v
+            airPlayVideoPlayer.setClientGain((_dlnaGain ?: 100) / 100f)
+        }
+
+    override var dlnaMute: Boolean
+        get() = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
+        set(v) = audioManager.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC, if (v) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0
+        )
+
+    override fun dlnaPlay(uri: String, title: String, hls: Boolean) {
+        // set before returning so a status query right after Play doesn't read as stopped
+        _dlnaPending = true
+        _mainHandler.post {
+            if (!_dlnaSession) {
+                _dlnaSession = true
+                onConnectionInit()
+            }
+            _beginVideoPlayback(uri, 0f)
+            _videoPlaybackInfo.value = VideoPlaybackInfo(buffering = true)
+            _dlnaPending = false
+            _videoTitle.value = title
+            airPlayVideoPlayer.play(uri, 0f, web = true, hls = hls, title = title)
+        }
+    }
+
+    override fun dlnaSetPlaying(playing: Boolean) { airPlayVideoPlayer.setPlaying(playing) }
+
+    override fun dlnaSeek(positionMs: Long) { airPlayVideoPlayer.scrub(positionMs / 1000f) }
+
+    override fun dlnaStop() { _mainHandler.post { if (_dlnaSession) _endVideoPlayback("DLNA video stopped") } }
+
+    override fun dlnaLog(msg: String) = log(msg)
 
     private fun _orientationFollowsDevice(): Boolean =
         prefs[Prefs.RESOLUTION] == Prefs.AUTO
@@ -501,6 +573,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _failStart() {
+        dlna?.stop()
+        dlna = null
         audioRenderer.detachEngine()
         if (nativeHandle != 0L) {
             NativeBridge.nativeDestroy(nativeHandle)
@@ -532,6 +606,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _shutdown() {
+        dlna?.stop()
+        dlna = null
+        _dlnaSession = false
         audioRenderer.detachEngine()
         if (nativeHandle != 0L) {
             NativeBridge.nativeStop(nativeHandle)
@@ -621,6 +698,12 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         airPlayVideoPlayer.stop()
         if (!_audioOnly.value) mediaSession?.isActive = false
         log(message)
+        if (_dlnaSession) {
+            _dlnaSession = false
+            _dlnaGain = null
+            airPlayVideoPlayer.setClientGain(1f)
+            _mainHandler.post { onConnectionDestroy() }
+        }
     }
 
     override fun onDestroy() {
@@ -652,6 +735,19 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onVideoPlay(location: String, startPositionSeconds: Float) {
+        // airplay takes over the player from a running dlna video
+        if (_dlnaSession) {
+            _dlnaSession = false
+            _dlnaGain = null
+            airPlayVideoPlayer.setClientGain(1f)
+            _connectionCount.value = (_connectionCount.value - 1).coerceAtLeast(0)
+        }
+        _beginVideoPlayback(location, startPositionSeconds)
+        airPlayVideoPlayer.play(location, startPositionSeconds)
+        log("AirPlay Video play: $location @ ${startPositionSeconds}s")
+    }
+
+    private fun _beginVideoPlayback(location: String, startPositionSeconds: Float) {
         _videoLocation.value = location
         _videoPlaySeq.value++
         _videoPollSuppressed = false
@@ -660,10 +756,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _videoPlaybackSize.value = null
         _videoTitle.value = ""
         _videoPlaybackActive.value = true
-        airPlayVideoPlayer.play(location, startPositionSeconds)
         // claim media-button routing for keys that arrive as media-session events
         mediaSession?.isActive = true
-        log("AirPlay Video play: $location @ ${startPositionSeconds}s")
     }
 
     override fun onVideoScrub(positionSeconds: Float) {

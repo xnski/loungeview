@@ -300,7 +300,8 @@ fun VideoControlsBottom(
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
-            PlayerButton(modifier = Modifier.size(30.dp), onClick = onRotateClick) {
+            // a tv can't turn
+            if (!isTv()) PlayerButton(modifier = Modifier.size(30.dp), onClick = onRotateClick) {
                 Icon(
                     Icons.Rounded.ScreenRotation,
                     contentDescription = stringResource(R.string.cd_rotate),
