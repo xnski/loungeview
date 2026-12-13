@@ -7,7 +7,7 @@ import androidx.compose.ui.graphics.Color
 import io.github.jqssun.airplay.ui.TvColors
 
 private val colors = darkColorScheme(
-    primary = TvColors.accent, onPrimary = Color(0xFF0E2027),
+    primary = TvColors.accent, onPrimary = TvColors.onAccent,
     primaryContainer = Color(0xFF305059), onPrimaryContainer = TvColors.ink,
     secondaryContainer = TvColors.raised, onSecondaryContainer = TvColors.ink,
     background = TvColors.bg, onBackground = TvColors.ink,

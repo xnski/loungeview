@@ -41,10 +41,11 @@ object TvColors {
     val raised = Color(0xFF272D31)
     val ink = Color(0xFFE8ECEE)
     val sub = Color(0xFFA7B1B6)
-    val accent = Color(0xFF7FB0C2)
-    val accentOnLight = Color(0xFF2F7488)
+    val accent = Color(0xFFCDEB3A)
+    val onAccent = Color(0xFF1B2406)
+    val accentOnLight = Color(0xFF6B8A00)
     val subOnLight = Color(0xFF3B464B)
-    val rings = listOf(0xFF171C1F, 0xFF1A2226, 0xFF1E2B31, 0xFF25383F, 0xFF305059, 0xFF7FB0C2).map { Color(it) }
+    val rings = listOf(0xFF171C1F, 0xFF1A2226, 0xFF1E2B31, 0xFF25383F, 0xFF305059, 0xFFCDEB3A).map { Color(it) }
 }
 
 // receives the explanation of whichever row has focus
@@ -94,7 +95,7 @@ fun TvSwitchRow(title: String, help: String, checked: Boolean, onChange: (Boolea
         Box(
             Modifier.size(40.dp, 22.dp).background(track, CircleShape).padding(3.dp),
             contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
-        ) { Box(Modifier.size(16.dp).background(Color.White, CircleShape)) }
+        ) { Box(Modifier.size(16.dp).background(if (checked && !focused) TvColors.onAccent else Color.White, CircleShape)) }
     }
 }
 
