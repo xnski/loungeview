@@ -17,11 +17,13 @@ see() {
   done
   return 1
 }
+# only this app's crashes count: the log also holds errors from the system and other apps
+crashed() { grep -E "Process: $PKG(,|\$)|>>> $PKG <<<|^[^ ]+ +[^ ]+ +$1 .*UnsatisfiedLinkError" "$2"; }
 
 adb install -r -g "$1"
 adb logcat -c
 adb shell am start -W -n $PKG/$CLS.MainActivity
-sleep 15; shot home; check "home" see "Ready to receive"
+sleep 15; PID=$(adb shell pidof $PKG | tr -d '\r') || true; shot home; check "home" see "Ready to receive"
 setting dlna true; sleep 6
 keys DPAD_CENTER; shot general; check "general page" see "Receiving"
 keys DPAD_DOWN; shot picture; check "picture page" see "Resolution"
@@ -31,8 +33,8 @@ keys DPAD_RIGHT DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN; shot advanced_rows
 keys BACK; shot back_home; check "back to home" see "Ready to receive"
 
 adb logcat -d > "$OUT/logcat.txt"
-check "process is alive" bash -c "adb shell pidof $PKG | grep -q ."
-check "no crash" bash -c "! grep -E 'FATAL EXCEPTION|UnsatisfiedLinkError' $OUT/logcat.txt"
+check "process never restarted" test -n "$PID" -a "$PID" = "$(adb shell pidof $PKG | tr -d '\r')"
+check "no crash" eval '! crashed "$PID" "$OUT/logcat.txt"'
 check "airplay server started" grep -q "Server started on port" "$OUT/logcat.txt"
 check "dlna renderer started" grep -q "DLNA ready at" "$OUT/logcat.txt"
 exit $fail
