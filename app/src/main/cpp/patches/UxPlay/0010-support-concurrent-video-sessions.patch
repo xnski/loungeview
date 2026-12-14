@@ -1,0 +1,533 @@
+diff --git a/lib/fcup_request.h b/lib/fcup_request.h
+index bbb2e75..3b57ed7 100644
+--- a/lib/fcup_request.h
++++ b/lib/fcup_request.h
+@@ -74,7 +74,15 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
+     int datalen = 0;
+     int requestlen = 0;
+ 
++    /* with several video sessions, ask on the event connection of the one that owns this playlist */
+     int socket_fd = httpd_get_connection_socket_by_type(raop->httpd, CONNECTION_TYPE_PTTH, 1);
++    raop_conn_t *event_conn = NULL;
++    for (int i = 1; (event_conn = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_PTTH, i)); i++) {
++        if (event_conn->client_session_id && !strcmp(event_conn->client_session_id, client_session_id)) {
++            socket_fd = httpd_get_connection_socket(raop->httpd, event_conn);
++            break;
++        }
++    }
+     
+     logger_log(raop->logger, LOGGER_DEBUG, "fcup_request send socket = %d", socket_fd);
+     
+diff --git a/lib/http_handlers.h b/lib/http_handlers.h
+index 586f61e..1a8937a 100644
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -39,6 +39,165 @@ get_playlist_by_uuid(raop_t *raop, const char *uuid) {
+     return -1;
+ }
+ 
++static int
++get_playlist_by_session(raop_t *raop, const char *session_id) {
++    if (raop->current_video >= 0 && raop->airplay_video[raop->current_video] &&
++        !strcmp(session_id, get_apple_session_id(raop->airplay_video[raop->current_video]))) {
++        return raop->current_video;
++    }
++    for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
++        if (raop->airplay_video[i] && get_apple_session_id(raop->airplay_video[i]) &&
++            !strcmp(session_id, get_apple_session_id(raop->airplay_video[i]))) {
++            return i;
++        }
++    }
++    return -1;
++}
++
++/* --- concurrent video sessions ---
++ * The latest /play takes the screen. Requests of the other sessions must not touch the player, and when
++ * the session on screen stops, pauses or disconnects, the screen goes back to the latest one that the
++ * client still considers playing. All of this runs on the httpd thread. */
++
++static void video_session_free(video_session_t *session) {
++    free(session->id);
++    memset(session, 0, sizeof(*session));
++}
++
++static void video_session_clear(raop_t *raop) {
++    for (int i = 0; i < MAX_VIDEO_SESSIONS; i++) {
++        video_session_free(&raop->video_session[i]);
++    }
++    free(raop->video_owner);
++    raop->video_owner = NULL;
++}
++
++static video_session_t *video_session_by_id(raop_t *raop, const char *id) {
++    for (int i = 0; id && i < MAX_VIDEO_SESSIONS; i++) {
++        if (raop->video_session[i].id && !strcmp(raop->video_session[i].id, id)) {
++            return &raop->video_session[i];
++        }
++    }
++    return NULL;
++}
++
++static video_session_t *video_session_by_conn(raop_t *raop, void *conn) {
++    for (int i = 0; i < MAX_VIDEO_SESSIONS; i++) {
++        if (raop->video_session[i].id && raop->video_session[i].play_conn == conn) {
++            return &raop->video_session[i];
++        }
++    }
++    return NULL;
++}
++
++/* true if another session is on screen */
++static bool video_session_is_background(raop_t *raop, const char *id) {
++    return id && raop->video_owner && strcmp(raop->video_owner, id);
++}
++
++static void video_session_set_owner(raop_t *raop, const char *id, void *play_conn) {
++    char *owner = id ? strdup(id) : NULL;
++    free(raop->video_owner);
++    raop->video_owner = owner;
++    raop->video_play_conn = play_conn;
++}
++
++/* remember where the session on screen is, in case it gets the screen back */
++static void video_session_save_position(raop_t *raop) {
++    int id = raop->video_owner ? get_playlist_by_session(raop, raop->video_owner) : -1;
++    if (id >= 0) {
++        set_resume_position_seconds(raop->airplay_video[id],
++                                    raop->callbacks.on_video_playlist_remove(raop->callbacks.cls));
++    }
++}
++
++static void video_session_played(raop_t *raop, const char *id, void *play_conn) {
++    video_session_t *session = video_session_by_id(raop, id);
++    for (int i = 0; !session && i < MAX_VIDEO_SESSIONS; i++) {
++        if (!raop->video_session[i].id) {
++            session = &raop->video_session[i];
++        }
++    }
++    if (session) {
++        if (!session->id) {
++            session->id = strdup(id);
++        }
++        session->play_conn = play_conn;
++        session->seq = ++raop->video_session_seq;
++        session->paused = false;
++        session->ended = false;
++    }
++    video_session_set_owner(raop, id, play_conn);
++}
++
++static bool video_session_show(raop_t *raop, video_session_t *session) {
++    int id = get_playlist_by_session(raop, session->id);
++    if (id < 0 || !get_playback_location(raop->airplay_video[id])) {
++        return false;
++    }
++    airplay_video_t *airplay_video = raop->airplay_video[id];
++    raop->current_video = id;
++    video_session_set_owner(raop, session->id, session->play_conn);
++    logger_log(raop->logger, LOGGER_NOTICE, "video session %.4s: back on screen", session->id);
++    const char *location = get_playback_location(airplay_video);
++    const char *local_prefix = get_uri_local_prefix(airplay_video);
++    bool proxied = local_prefix && !strncmp(location, local_prefix, strlen(local_prefix));
++    if (!proxied || get_initial_fetch_complete(airplay_video)) {
++        float resume_pos = get_resume_position_seconds(airplay_video);
++        float start_pos = get_start_position_seconds(airplay_video);
++        raop->callbacks.on_video_play(raop->callbacks.cls, location,
++                                      resume_pos > start_pos ? resume_pos : start_pos);
++    }
++    return true;
++}
++
++/* give the screen to the latest other session the client still considers playing */
++static bool video_session_hand_over(raop_t *raop) {
++    unsigned int below = UINT_MAX;
++    while (1) {
++        video_session_t *next = NULL;
++        for (int i = 0; i < MAX_VIDEO_SESSIONS; i++) {
++            video_session_t *session = &raop->video_session[i];
++            if (session->id && !session->paused && !session->ended && session->seq < below &&
++                video_session_is_background(raop, session->id) && (!next || session->seq > next->seq)) {
++                next = session;
++            }
++        }
++        if (!next) {
++            return false;
++        }
++        if (video_session_show(raop, next)) {
++            return true;
++        }
++        below = next->seq;
++    }
++}
++
++static void video_session_remove_connections(raop_t *raop, const char *id) {
++    const connection_type_t types[] = { CONNECTION_TYPE_AIRPLAY, CONNECTION_TYPE_PTTH };
++    for (int t = 0; t < 2; t++) {
++        raop_conn_t *conn = NULL;
++        for (int i = 1; (conn = httpd_get_connection_by_type(raop->httpd, types[t], i)); i++) {
++            if (conn->client_session_id && !strcmp(conn->client_session_id, id)) {
++                httpd_remove_connection_by_user_data(raop->httpd, conn);
++            }
++        }
++    }
++}
++
++static bool video_session_others_connected(raop_t *raop, const char *id) {
++    const connection_type_t types[] = { CONNECTION_TYPE_AIRPLAY, CONNECTION_TYPE_PTTH };
++    for (int t = 0; t < 2; t++) {
++        raop_conn_t *conn = NULL;
++        for (int i = 1; (conn = httpd_get_connection_by_type(raop->httpd, types[t], i)); i++) {
++            if (conn->client_session_id && strcmp(conn->client_session_id, id)) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
+ static void
+ http_handler_server_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                          char **response_data, int *response_datalen)  {
+@@ -121,6 +280,13 @@ http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *
+         }
+     }
+     logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
++    if (video_session_is_background(raop, conn->client_session_id)) {
++        int id = get_playlist_by_session(raop, conn->client_session_id);
++        if (id >= 0) {
++            set_resume_position_seconds(raop->airplay_video[id], scrub_position);
++        }
++        return;
++    }
+     raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
+ }
+ 
+@@ -142,6 +308,25 @@ http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *r
+             logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
+         }
+     }
++    video_session_t *session = video_session_by_id(raop, conn->client_session_id);
++    bool was_paused = session && session->paused;
++    if (session) {
++        session->paused = (rate_value <= 0.0f);
++    }
++    if (video_session_is_background(raop, conn->client_session_id)) {
++        /* resuming a paused session takes the screen back, the routine rate after /play does not */
++        if (was_paused && !session->paused && !session->ended) {
++            video_session_save_position(raop);
++            video_session_show(raop, session);
++        }
++        return;
++    }
++    if (session && session->paused && !was_paused) {
++        video_session_save_position(raop);
++        if (video_session_hand_over(raop)) {
++            return;
++        }
++    }
+     raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
+ }
+ 
+@@ -152,7 +337,14 @@ http_handler_stop(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_INFO, "client HTTP request POST stop");
+ 
+-    raop->video_play_conn = NULL;
++    video_session_t *session = video_session_by_id(raop, conn->client_session_id);
++    if (session) {
++        session->ended = true;
++    }
++    if (video_session_is_background(raop, conn->client_session_id) || video_session_hand_over(raop)) {
++        return;
++    }
++    video_session_set_owner(raop, NULL, NULL);
+     raop->callbacks.on_video_stop(raop->callbacks.cls);
+ }
+ 
+@@ -179,8 +371,12 @@ http_handler_set_property(raop_conn_t *conn,
+         selectedMediaArray contains plist with language choice:
+     */
+ 
+-    airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    int video_id = conn->client_session_id ? get_playlist_by_session(raop, conn->client_session_id) : -1;
++    airplay_video_t *airplay_video = video_id >= 0 ? raop->airplay_video[video_id] :
++                                                     (airplay_video_t *) hls_get_current_video(raop);
++    if (!airplay_video) {
++        return;
++    }
+     if (!strcmp(property, "selectedMediaArray")) {
+         /* verify that this request contains a binary plist*/
+         char *header_str = NULL;
+@@ -390,6 +586,33 @@ http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_resp
+     //ayback_info.playback_likely_to_keep_up = true;
+ 
+     raop->callbacks.on_video_acquire_playback_info(raop->callbacks.cls, &playback_info);
++    const char *session_id = conn->client_session_id;
++    if (video_session_is_background(raop, session_id) ||
++        (playback_info.duration == -1.0 && session_id && !video_session_by_id(raop, session_id))) {
++        /* not (yet) on screen: what the player reports belongs to another session */
++        playback_info.position = 0.0;
++        playback_info.duration = 0.0;
++        playback_info.rate = 0.0f;
++        playback_info.ready_to_play = false;
++        playback_info.seek_start = 0.0;
++        playback_info.seek_duration = 0.0;
++    }
++    if (playback_info.duration == -1.0 && session_id && video_session_others_connected(raop, session_id)) {
++        /* finished, but another session is connected: only this one goes away */
++        logger_log(raop->logger, LOGGER_NOTICE, "video session %.4s: finished", session_id);
++        http_response_set_disconnect(response, 1);
++        video_session_t *session = video_session_by_id(raop, session_id);
++        if (session) {
++            session->ended = true;
++        }
++        raop->video_play_conn = NULL;
++        if (!video_session_hand_over(raop)) {
++            video_session_set_owner(raop, NULL, NULL);
++            raop->callbacks.on_video_stop(raop->callbacks.cls);
++        }
++        video_session_remove_connections(raop, session_id);
++        return;
++    }
+     if (playback_info.duration == -1.0) {
+         /* video has finished, reset */
+         logger_log(raop->logger, LOGGER_DEBUG, "playback_info not available (finishing)");
+@@ -446,16 +669,12 @@ http_handler_reverse(raop_conn_t *conn, http_request_t *request, http_response_t
+                connection, upgrade, purpose);
+ 
+     httpd_set_connection_type(raop->httpd, (void *) conn, CONNECTION_TYPE_PTTH);
+-    int type_PTTH = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
+ 
+-    if (type_PTTH == 1) {
+-        logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
+-        http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
+-        http_response_add_header(response, "Connection", "Upgrade");
+-        http_response_add_header(response, "Upgrade", "PTTH/1.0");
+-    } else {
+-        logger_log(raop->logger, LOGGER_ERR, "multiple TPPH connections (%d) are forbidden", type_PTTH );
+-    }    
++    /* one per video session: refusing the second one makes the client drop all of them */
++    logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
++    http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
++    http_response_add_header(response, "Connection", "Upgrade");
++    http_response_add_header(response, "Upgrade", "PTTH/1.0");
+ }
+ 
+ /* the POST /action request from Client to Server on the AirPlay http channel follows a POST /event "FCUP Request"
+@@ -468,7 +687,9 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t
+                     char **response_data, int *response_datalen) {
+ 
+     raop_t *raop = conn->raop;
+-    airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
++    int video_id = conn->client_session_id ? get_playlist_by_session(raop, conn->client_session_id) : -1;
++    airplay_video_t *airplay_video = video_id >= 0 ? raop->airplay_video[video_id] :
++                                                     (airplay_video_t *) hls_get_current_video(raop);
+     bool data_is_plist = false;
+     plist_t req_root_node = NULL;
+     uint64_t uint_val = 0;
+@@ -705,9 +926,11 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t
+             set_next_media_uri_id(airplay_video, ++uri_num);
+         } else if (!get_initial_fetch_complete(airplay_video)) {
+             set_initial_fetch_complete(airplay_video);
+-            raop->callbacks.on_video_play(raop->callbacks.cls,
+-                                                get_playback_location(airplay_video),
+-                                                get_start_position_seconds(airplay_video));
++            if (!video_session_is_background(raop, apple_session_id)) {
++                raop->callbacks.on_video_play(raop->callbacks.cls,
++                                                    get_playback_location(airplay_video),
++                                                    get_start_position_seconds(airplay_video));
++            }
+         }
+ 
+ 
+@@ -855,6 +1078,10 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     printf("new playback_uuid %s\n\n", playback_uuid);
+ #endif
+ 
++    if (video_session_is_background(raop, apple_session_id)) {
++        video_session_save_position(raop);
++    }
++
+     id = get_playlist_by_uuid(raop, playback_uuid);
+ 
+     if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
+@@ -874,6 +1101,7 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+         airplay_video = hls_get_current_video(raop);
+         assert(airplay_video);
+         set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
++        video_session_played(raop, apple_session_id, (void *) conn);
+         float resume_pos = get_resume_position_seconds(airplay_video);
+         float start_pos = get_start_position_seconds(airplay_video);
+ 	//printf("========= %f ============call on_video_play===== %f ==========\n", start_pos, resume_pos);
+@@ -889,7 +1117,9 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
+         if (raop->airplay_video[i]) {
+             float duration = get_duration(raop->airplay_video[i]); 
+-            if (duration < (float) MIN_STORED_AIRPLAY_VIDEO_DURATION_SECONDS ) { //likely to be an advertisement
++            video_session_t *session = video_session_by_id(raop, get_apple_session_id(raop->airplay_video[i]));
++            bool live = session && !session->ended && strcmp(session->id, apple_session_id);
++            if (duration < (float) MIN_STORED_AIRPLAY_VIDEO_DURATION_SECONDS && !live) { //likely to be an advertisement
+                 logger_log(raop->logger, LOGGER_INFO,
+                           "deleting playlist playback_uuid %s duration (seconds) %f",
+                            get_playback_uuid(raop->airplay_video[i]), duration);
+@@ -967,21 +1197,21 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+         set_uri_prefix(airplay_video, uri_prefix, strlen(uri_prefix));
+         free (uri_prefix);
+         set_next_media_uri_id(airplay_video, 0);
++        video_session_played(raop, apple_session_id, (void *) conn);
+         fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
+     } else if (!strncmp(playback_location, "http://", strlen("http://")) ||
+                !strncmp(playback_location, "https://", strlen("https://"))) {
+         set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        video_session_played(raop, apple_session_id, (void *) conn);
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
+                                       start_position_seconds);
+         raop->callbacks.on_video_wait_ready(raop->callbacks.cls);
+     } else {
+-        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form:\n%s\n", playback_location);
++        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form");
+         goto play_error;
+     }
+ 
+-    raop->video_play_conn = (void *) conn;
+-
+     free(playback_location);
+ 
+     if (req_root_node) {
+diff --git a/lib/httpd.c b/lib/httpd.c
+index 56a3742..829d661 100644
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -345,6 +345,16 @@ httpd_remove_known_connections(httpd_t *httpd) {
+     }
+ }
+ 
++void
++httpd_remove_connection_by_user_data(httpd_t *httpd, void *user_data) {
++    for (int i = 0; i < httpd->max_connections; i++) {
++        http_connection_t *connection = &httpd->connections[i];
++        if (connection->connected && connection->user_data == user_data) {
++            connection->pending_remove = 1;
++        }
++    }
++}
++
+ void
+ httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type) {
+     for (int i = 0; i < httpd->max_connections; i++) {
+diff --git a/lib/httpd.h b/lib/httpd.h
+index 72cc137..08a40d9 100644
+--- a/lib/httpd.h
++++ b/lib/httpd.h
+@@ -39,6 +39,7 @@ struct httpd_callbacks_s {
+ typedef struct httpd_callbacks_s httpd_callbacks_t;
+ bool httpd_nohold(httpd_t *httpd);
+ void httpd_remove_known_connections(httpd_t *httpd);
++void httpd_remove_connection_by_user_data(httpd_t *httpd, void *user_data);
+ void httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type);
+ 
+ int httpd_set_connection_type (httpd_t *http, void *user_data, connection_type_t type);
+diff --git a/lib/raop.c b/lib/raop.c
+index 07564e1..ddc7371 100644
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -16,6 +16,7 @@
+ 
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <limits.h>
+ #include <string.h>
+ #include <assert.h>
+ 
+@@ -42,6 +43,16 @@ static void plist_mem_free(void *ptr) {
+ }
+ #endif
+ 
++#define MAX_VIDEO_SESSIONS 12   /* one play connection each, so bounded by the httpd connection limit */
++
++typedef struct video_session_s {
++    char *id;            /* X-Apple-Session-ID, NULL when the slot is free */
++    void *play_conn;
++    unsigned int seq;    /* order of the last /play */
++    bool paused;         /* client sent rate 0 */
++    bool ended;          /* stopped by the client */
++} video_session_t;
++
+ struct raop_s {
+     /* Callbacks for audio and video */
+     raop_callbacks_t callbacks;
+@@ -89,6 +100,12 @@ struct raop_s {
+     bool hls_support;
+     bool hls_pending;
+     void *video_play_conn;
++
++    /* every AirPlay video session that issued /play; a client may run several at once
++     * (e.g. an advertisement next to a feed video). video_owner is the one on screen */
++    video_session_t video_session[MAX_VIDEO_SESSIONS];
++    char *video_owner;
++    unsigned int video_session_seq;
+   
+     /* used in digest authentication */
+     char *nonce;
+@@ -476,6 +493,13 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+         handler = &http_handler_hls;
+     }
+ 
++    /* no media urls or titles here: these request paths never contain them */
++    if (client_session_id && strcmp(url, "/playback-info")) {
++        logger_log(raop->logger, LOGGER_NOTICE, "video session %.4s: %s %.48s", client_session_id, method, url);
++    } else if (cseq && !strcmp(method, "TEARDOWN")) {
++        logger_log(raop->logger, LOGGER_NOTICE, "client sent TEARDOWN");
++    }
++
+     if (handler != NULL) {
+         handler(conn, request, *response, &response_data, &response_datalen);
+     } else {
+@@ -550,9 +574,19 @@ conn_destroy(void *ptr) {
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_DEBUG, "Destroying connection");
+ 
+-    if (raop->video_play_conn == ptr) {
++    if (conn->client_session_id) {
++        logger_log(raop->logger, LOGGER_NOTICE, "video session %.4s: connection closed", conn->client_session_id);
++    }
++    bool was_play_conn = (raop->video_play_conn == ptr);
++    video_session_t *closed = video_session_by_conn(raop, ptr);
++    if (closed) {
++        video_session_free(closed);
++    }
++    if (was_play_conn) {
+         raop->video_play_conn = NULL;
+-        if (raop->callbacks.video_reset) {
++        if (video_session_hand_over(raop)) {
++            /* another session is still playing from the client's point of view */
++        } else if (raop->callbacks.video_reset) {
+             raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_HLS_CONN_CLOSED);
+         }
+     }
+@@ -707,6 +741,7 @@ raop_destroy(raop_t *raop) {
+     if (raop) {
+         raop_destroy_airplay_video(raop, -1);
+         raop_stop_httpd(raop);
++        video_session_clear(raop);
+         pairing_destroy(raop->pairing);
+         httpd_destroy(raop->httpd);
+         logger_destroy(raop->logger);
+@@ -864,6 +899,7 @@ void raop_remove_known_connections(raop_t * raop) {
+ 
+ void raop_remove_hls_connections(raop_t * raop) {
+     raop->video_play_conn = NULL;
++    video_session_clear(raop);
+     httpd_remove_connections_by_type(raop->httpd, CONNECTION_TYPE_HLS);
+     httpd_remove_connections_by_type(raop->httpd, CONNECTION_TYPE_PTTH);
+     httpd_remove_connections_by_type(raop->httpd, CONNECTION_TYPE_AIRPLAY);
+@@ -891,6 +927,7 @@ void raop_handle_eos(raop_t *raop) {
+     raop_destroy_airplay_video(raop, id);
+     raop->current_video = -1;
+     raop->video_play_conn = NULL;
++    video_session_clear(raop);
+     /* reset video without deleting raop->airplay_video */
+     raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_HLS_EOS);
+ }

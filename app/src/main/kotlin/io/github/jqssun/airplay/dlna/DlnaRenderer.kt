@@ -291,8 +291,7 @@ class DlnaRenderer(private val name: String, uuid: UUID, private val host: DlnaH
                 // only network media: file:// or content:// would expose this device's own files
                 if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) throw UpnpError(716, "Resource not found")
                 uri = u; meta = arg("CurrentURIMetaData"); started = false
-                val safe = runCatching { URI(u).let { "${it.scheme}://${it.host}${it.path}" } }.getOrDefault("?")
-                host.dlnaLog("DLNA media: $safe [${_protocolInfo()}]")
+                host.dlnaLog("DLNA media [${_protocolInfo()}]")
                 if (s.active && ours) _play()
                 emptyList()
             }

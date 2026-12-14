@@ -744,7 +744,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener, Dln
         }
         _beginVideoPlayback(location, startPositionSeconds)
         airPlayVideoPlayer.play(location, startPositionSeconds)
-        log("AirPlay Video play: $location @ ${startPositionSeconds}s")
+        log("AirPlay Video play @ ${startPositionSeconds}s")
     }
 
     private fun _beginVideoPlayback(location: String, startPositionSeconds: Float) {
@@ -943,7 +943,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener, Dln
         if (info.durationMs > 0) _durationMs.value = info.durationMs
         _updateMediaMetadata()
         _refreshDacpPlayer()
-        log("Track: ${info.artist} - ${info.title}")
+        log("Track info received")
     }
 
     override fun onCoverArt(data: ByteArray) {
